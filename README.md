@@ -59,8 +59,14 @@ LlamaScan performs deep security analysis across 5 layers:
 cd llamascan
 npm install
 
-# Scan a protocol (looks up GitHub from DefiLlama)
+# Scan a protocol (GitHub + optional contract analysis)
 npm run dev -- scan aave
+
+# Scan with specific contract addresses
+npm run dev -- scan uniswap --contracts 0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984
+
+# Verify a single contract (privilege analysis)
+npm run dev -- verify 0xdAC17F958D2ee523a2206206994597C13D831ec7
 
 # Scan with JSON output
 npm run dev -- scan uniswap --json
@@ -78,7 +84,12 @@ npm run dev -- rate-limit
 2. LlamaScan looks up the protocol on DefiLlama API
 3. Gets the GitHub org(s) linked to that protocol
 4. Analyzes GitHub activity, contributors, maturity
-5. Calculates trust score
+5. (Optional) Analyzes smart contracts for privileges
+6. Calculates trust score
+
+### Contract Verification
+
+LlamaScan uses **Sourcify** (free, no API key) for contract verification. For additional coverage, set `ETHERSCAN_API_KEY` in your `.env` file.
 
 ## 📊 Example Output
 

@@ -8,15 +8,19 @@ import { Command } from 'commander';
 import { config } from 'dotenv';
 import { fetchGitHubMetrics, checkRateLimit, parseGitHubIdentifier } from './fetchers/github.js';
 import { fetchProtocol, searchProtocol, getProtocolStats } from './fetchers/defillama.js';
+import { fetchContractVerification, getExplorerUrl } from './analyzers/verification/etherscan.js';
+import { fetchContractFromSourcify, checkSourcifyVerification } from './analyzers/verification/sourcify.js';
+import { analyzeContractPrivileges, analyzeDangerousFunctions, analyzeProxy } from './analyzers/privileges/index.js';
 import { calculateTrustScore, generateScoreSummary } from './scoring/trustScore.js';
 import type { LlamaScanReport } from './types/index.js';
+import type { ChainId, ContractVerification, PrivilegeAnalysis } from './types/contracts.js';
 import * as fs from 'fs';
 import * as path from 'path';
 
 // Load environment variables
 config();
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 const program = new Command();
 
@@ -33,9 +37,20 @@ program
   .description('Scan a protocol from DefiLlama (looks up GitHub automatically)')
   .option('-o, --output <file>', 'Output file path (JSON)')
   .option('-t, --token <token>', 'GitHub API token (or set GITHUB_TOKEN env var)')
+  .option('-c, --contracts <addresses>', 'Comma-separated contract addresses to analyze')
+  .option('--chain <chain>', 'Chain for contract analysis (default: ethereum)', 'ethereum')
   .option('--json', 'Output as JSON')
   .option('--github-only', 'Treat input as GitHub org (skip DefiLlama lookup)')
-  .action(async (protocol: string, options: { output?: string; token?: string; json?: boolean; githubOnly?: boolean }) => {
+  .option('--skip-contracts', 'Skip contract analysis')
+  .action(async (protocol: string, options: { 
+    output?: string; 
+    token?: string; 
+    json?: boolean; 
+    githubOnly?: boolean;
+    contracts?: string;
+    chain?: string;
+    skipContracts?: boolean;
+  }) => {
     const token = options.token || process.env.GITHUB_TOKEN;
     
     console.log(`\n🦙 LlamaScan v${VERSION}`);
@@ -83,6 +98,8 @@ program
     console.log(`📊 Scanning GitHub: ${githubOrgs.join(', ')}\n`);
     
     const startTime = Date.now();
+    const chain = (options.chain || 'ethereum') as ChainId;
+    const errors: string[] = [];
     
     try {
       // Fetch GitHub metrics for first org (TODO: merge multiple orgs)
@@ -97,6 +114,91 @@ program
       console.log('🔍 Calculating trust score...\n');
       const trustScore = calculateTrustScore(githubMetrics);
       
+      // Contract analysis
+      let contractAnalysis: Array<{
+        address: string;
+        chain: ChainId;
+        verification: ContractVerification;
+        privileges: PrivilegeAnalysis | null;
+      }> = [];
+      
+      // Determine which contracts to analyze
+      let contractsToAnalyze: string[] = [];
+      
+      if (options.contracts) {
+        // User provided contracts manually
+        contractsToAnalyze = options.contracts.split(',').map(c => c.trim());
+      } else if (!options.skipContracts && protocolData?.address) {
+        // Use token address from DefiLlama
+        const addr = protocolData.address;
+        // Handle formats like "ethereum:0x123" or just "0x123"
+        if (addr.includes(':')) {
+          const parts = addr.split(':');
+          if (parts[1]) contractsToAnalyze.push(parts[1]);
+        } else if (addr.startsWith('0x')) {
+          contractsToAnalyze.push(addr);
+        }
+      }
+      
+      if (contractsToAnalyze.length > 0 && !options.skipContracts) {
+        console.log(`🔐 Analyzing ${contractsToAnalyze.length} contract(s) on ${chain}...\n`);
+        
+        for (const address of contractsToAnalyze) {
+          console.log(`   ${address.slice(0, 10)}...${address.slice(-8)}`);
+          
+          try {
+            // Fetch verification status (Sourcify first, then Etherscan if API key available)
+            let verification = await fetchContractFromSourcify(address, chain);
+            if (!verification.isVerified && process.env.ETHERSCAN_API_KEY) {
+              verification = await fetchContractVerification(address, chain);
+            }
+            
+            const sourceLabel = verification.verificationSource === 'sourcify' ? ' (Sourcify)' : 
+                               verification.verificationSource === 'etherscan' ? ' (Etherscan)' : '';
+            console.log(`   ├─ Verified: ${verification.isVerified ? '✅ Yes' + sourceLabel : '❌ No'}`);
+            if (verification.name) {
+              console.log(`   ├─ Name: ${verification.name}`);
+            }
+            
+            let privileges: PrivilegeAnalysis | null = null;
+            
+            if (verification.isVerified && verification.abi) {
+              // Analyze privileges
+              privileges = await analyzeContractPrivileges(
+                address, 
+                chain, 
+                verification.abi
+              );
+              
+              console.log(`   ├─ Proxy: ${privileges.proxy.isProxy ? `⚠️ Yes (${privileges.proxy.proxyType})` : '✅ No'}`);
+              console.log(`   ├─ Dangerous functions: ${privileges.dangerousFunctions.length}`);
+              if (privileges.counts.critical > 0) {
+                console.log(`   │  └─ 🔴 ${privileges.counts.critical} critical`);
+              }
+              if (privileges.counts.high > 0) {
+                console.log(`   │  └─ 🟠 ${privileges.counts.high} high risk`);
+              }
+              console.log(`   └─ Privilege Score: ${privileges.privilegeScore}/100`);
+            } else if (!verification.isVerified) {
+              console.log(`   └─ ⚠️ Cannot analyze unverified contract`);
+            }
+            
+            contractAnalysis.push({
+              address,
+              chain,
+              verification,
+              privileges,
+            });
+            
+            console.log('');
+          } catch (err) {
+            const errorMsg = err instanceof Error ? err.message : 'Unknown error';
+            console.log(`   └─ ❌ Error: ${errorMsg}\n`);
+            errors.push(`Contract ${address}: ${errorMsg}`);
+          }
+        }
+      }
+      
       const scanDuration = Date.now() - startTime;
       
       // Build report
@@ -108,11 +210,12 @@ program
         },
         github: githubMetrics,
         trustScore,
+        contracts: contractAnalysis.length > 0 ? contractAnalysis : undefined,
         meta: {
           scannedAt: new Date().toISOString(),
           version: VERSION,
           scanDurationMs: scanDuration,
-          errors: [],
+          errors,
         },
       };
       
@@ -122,6 +225,27 @@ program
       } else {
         console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
         console.log(generateScoreSummary(trustScore));
+        
+        // Contract summary
+        if (contractAnalysis.length > 0) {
+          console.log('\n📜 Contract Analysis:');
+          for (const c of contractAnalysis) {
+            const shortAddr = `${c.address.slice(0, 6)}...${c.address.slice(-4)}`;
+            const verified = c.verification.isVerified ? '✅' : '❌';
+            const privScore = c.privileges ? `${c.privileges.privilegeScore}/100` : 'N/A';
+            console.log(`   ${shortAddr} ${verified} Priv:${privScore}`);
+            
+            // Show critical issues
+            if (c.privileges?.flags) {
+              const criticalFlags = c.privileges.flags.filter(f => f.level === 'CRITICAL' || f.level === 'HIGH');
+              for (const flag of criticalFlags.slice(0, 3)) {
+                const icon = flag.level === 'CRITICAL' ? '🔴' : '🟠';
+                console.log(`      ${icon} ${flag.message}`);
+              }
+            }
+          }
+        }
+        
         console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
         console.log(`\nScan completed in ${scanDuration}ms`);
       }
@@ -131,6 +255,144 @@ program
         const outputPath = path.resolve(options.output);
         fs.writeFileSync(outputPath, JSON.stringify(report, null, 2));
         console.log(`\n📁 Report saved to: ${outputPath}`);
+      }
+      
+    } catch (error) {
+      console.error(`\n❌ Error: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      process.exit(1);
+    }
+  });
+
+/**
+ * Verify a contract directly
+ */
+program
+  .command('verify <address>')
+  .description('Check contract verification and analyze privileges')
+  .option('--chain <chain>', 'Chain to check (default: ethereum)', 'ethereum')
+  .option('--json', 'Output as JSON')
+  .action(async (address: string, options: { chain?: string; json?: boolean }) => {
+    const chain = (options.chain || 'ethereum') as ChainId;
+    
+    console.log(`\n🦙 LlamaScan v${VERSION}`);
+    console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`);
+    console.log(`🔐 Analyzing contract on ${chain}:`);
+    console.log(`   ${address}\n`);
+    
+    try {
+      // Fetch verification status
+      console.log('📋 Fetching verification status...');
+      // Use Sourcify (free, no API key) as primary
+      let verification = await fetchContractFromSourcify(address, chain);
+      
+      // If not on Sourcify and we have Etherscan API key, try Etherscan
+      if (!verification.isVerified && process.env.ETHERSCAN_API_KEY) {
+        console.log('   Checking Etherscan...');
+        verification = await fetchContractVerification(address, chain);
+      }
+      
+      console.log(`   Verified: ${verification.isVerified ? '✅ Yes' : '❌ No'}`);
+      if (verification.name) console.log(`   Name: ${verification.name}`);
+      if (verification.compiler) console.log(`   Compiler: ${verification.compiler}`);
+      console.log(`   Explorer: ${getExplorerUrl(address, chain)}\n`);
+      
+      if (!verification.isVerified) {
+        console.log('⚠️  Contract is not verified. Cannot perform privilege analysis.');
+        console.log('   Unverified contracts are HIGH RISK.\n');
+        
+        if (options.json) {
+          console.log(JSON.stringify({ address, chain, verification, privileges: null }, null, 2));
+        }
+        return;
+      }
+      
+      if (!verification.abi || !Array.isArray(verification.abi) || verification.abi.length === 0) {
+        console.log('⚠️  Contract is verified but ABI not available.');
+        console.log('   Cannot perform detailed privilege analysis.\n');
+        
+        if (options.json) {
+          console.log(JSON.stringify({ address, chain, verification, privileges: null }, null, 2));
+        }
+        return;
+      }
+      
+      // Analyze privileges
+      console.log('🔍 Analyzing privileges...\n');
+      const privileges = await analyzeContractPrivileges(
+        address,
+        chain,
+        verification.abi
+      );
+      
+      // Output results
+      if (options.json) {
+        console.log(JSON.stringify({ address, chain, verification, privileges }, null, 2));
+      } else {
+        console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+        console.log('PRIVILEGE ANALYSIS RESULTS');
+        console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
+        
+        // Proxy status
+        console.log(`📦 Proxy Status: ${privileges.proxy.isProxy ? '⚠️ YES' : '✅ NO'}`);
+        if (privileges.proxy.isProxy) {
+          console.log(`   Type: ${privileges.proxy.proxyType}`);
+          console.log(`   Can Upgrade: ${privileges.proxy.canUpgrade ? '⚠️ Yes' : 'No'}`);
+          if (privileges.proxy.upgradeFunction) {
+            console.log(`   Upgrade Function: ${privileges.proxy.upgradeFunction}()`);
+          }
+        }
+        console.log('');
+        
+        // Dangerous functions
+        console.log(`⚠️  Dangerous Functions Found: ${privileges.dangerousFunctions.length}`);
+        if (privileges.dangerousFunctions.length > 0) {
+          const grouped = {
+            critical: privileges.dangerousFunctions.filter(f => f.dangerLevel === 'CRITICAL'),
+            high: privileges.dangerousFunctions.filter(f => f.dangerLevel === 'HIGH'),
+            medium: privileges.dangerousFunctions.filter(f => f.dangerLevel === 'MEDIUM'),
+            low: privileges.dangerousFunctions.filter(f => f.dangerLevel === 'LOW'),
+          };
+          
+          if (grouped.critical.length > 0) {
+            console.log(`\n   🔴 CRITICAL (${grouped.critical.length}):`);
+            grouped.critical.forEach(f => console.log(`      - ${f.name}(): ${f.description}`));
+          }
+          if (grouped.high.length > 0) {
+            console.log(`\n   🟠 HIGH (${grouped.high.length}):`);
+            grouped.high.forEach(f => console.log(`      - ${f.name}(): ${f.description}`));
+          }
+          if (grouped.medium.length > 0) {
+            console.log(`\n   🟡 MEDIUM (${grouped.medium.length}):`);
+            grouped.medium.forEach(f => console.log(`      - ${f.name}(): ${f.description}`));
+          }
+          if (grouped.low.length > 0) {
+            console.log(`\n   🔵 LOW (${grouped.low.length}):`);
+            grouped.low.forEach(f => console.log(`      - ${f.name}()`));
+          }
+        }
+        console.log('');
+        
+        // Risk flags
+        if (privileges.flags.length > 0) {
+          console.log('🚩 Risk Flags:');
+          privileges.flags.forEach(f => {
+            const icon = f.level === 'CRITICAL' ? '🔴' : f.level === 'HIGH' ? '🟠' : '🟡';
+            console.log(`   ${icon} ${f.message}`);
+            if (f.details) console.log(`      ${f.details}`);
+          });
+          console.log('');
+        }
+        
+        // Final score
+        console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+        console.log(`Privilege Score: ${privileges.privilegeScore}/100`);
+        
+        const riskLevel = privileges.privilegeScore >= 80 ? '✅ LOW RISK' :
+                          privileges.privilegeScore >= 60 ? '🟡 MEDIUM RISK' :
+                          privileges.privilegeScore >= 40 ? '🟠 HIGH RISK' :
+                          '🔴 CRITICAL RISK';
+        console.log(`Risk Assessment: ${riskLevel}`);
+        console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
       }
       
     } catch (error) {

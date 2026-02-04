@@ -21,8 +21,9 @@ export interface DefiLlamaProtocol {
   github: string[] | null;
   twitter: string | null;
   
-  // Token
-  address: string | null;
+  // Token / Contract addresses
+  address: string | null;          // Primary token address (usually on mainnet)
+  chainAddresses: Record<string, string> | null; // Token addresses per chain
   
   // Chains
   chains: string[];
@@ -79,6 +80,17 @@ export async function fetchProtocol(slug: string): Promise<DefiLlamaProtocol | n
     
     const data = await response.json();
     
+    // Extract chain-specific addresses if available
+    let chainAddresses: Record<string, string> | null = null;
+    if (data.address && typeof data.address === 'string' && data.address.includes(':')) {
+      // Format: "ethereum:0x123...,arbitrum:0x456..."
+      chainAddresses = {};
+      data.address.split(',').forEach((part: string) => {
+        const [chain, addr] = part.split(':');
+        if (chain && addr) chainAddresses![chain.trim()] = addr.trim();
+      });
+    }
+    
     return {
       id: data.id || slug,
       name: data.name,
@@ -89,6 +101,7 @@ export async function fetchProtocol(slug: string): Promise<DefiLlamaProtocol | n
       github: data.github || null,
       twitter: data.twitter || null,
       address: data.address || null,
+      chainAddresses,
       chains: data.chains || [],
       tvl: data.tvl || null,
       category: data.category || '',

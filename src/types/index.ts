@@ -122,6 +122,13 @@ export interface ProtocolInput {
   defillamaSlug?: string;
 }
 
+export interface ContractAnalysisResult {
+  address: string;
+  chain: import('./contracts.js').ChainId;
+  verification: import('./contracts.js').ContractVerification;
+  privileges: import('./contracts.js').PrivilegeAnalysis | null;
+}
+
 export interface LlamaScanReport {
   protocol: {
     id: string;
@@ -131,6 +138,9 @@ export interface LlamaScanReport {
   
   // Data sources
   github: GitHubOrgMetrics | null;
+  
+  // Contract analysis (optional)
+  contracts?: ContractAnalysisResult[];
   
   // Computed score
   trustScore: TrustScore;
