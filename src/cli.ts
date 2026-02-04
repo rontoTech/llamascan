@@ -7,6 +7,7 @@
 import { Command } from 'commander';
 import { config } from 'dotenv';
 import { fetchGitHubMetrics, checkRateLimit, parseGitHubIdentifier } from './fetchers/github.js';
+import { fetchProtocol, searchProtocol, getProtocolStats } from './fetchers/defillama.js';
 import { calculateTrustScore, generateScoreSummary } from './scoring/trustScore.js';
 import type { LlamaScanReport } from './types/index.js';
 import * as fs from 'fs';
@@ -15,7 +16,7 @@ import * as path from 'path';
 // Load environment variables
 config();
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 const program = new Command();
 
@@ -25,29 +26,68 @@ program
   .version(VERSION);
 
 /**
- * Scan a single protocol's GitHub
+ * Scan a protocol from DefiLlama
  */
 program
-  .command('scan <github>')
-  .description('Scan a GitHub org or repo for trust metrics')
+  .command('scan <protocol>')
+  .description('Scan a protocol from DefiLlama (looks up GitHub automatically)')
   .option('-o, --output <file>', 'Output file path (JSON)')
   .option('-t, --token <token>', 'GitHub API token (or set GITHUB_TOKEN env var)')
   .option('--json', 'Output as JSON')
-  .action(async (github: string, options: { output?: string; token?: string; json?: boolean }) => {
+  .option('--github-only', 'Treat input as GitHub org (skip DefiLlama lookup)')
+  .action(async (protocol: string, options: { output?: string; token?: string; json?: boolean; githubOnly?: boolean }) => {
     const token = options.token || process.env.GITHUB_TOKEN;
     
     console.log(`\n🦙 LlamaScan v${VERSION}`);
     console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`);
     
-    const { owner, repo } = parseGitHubIdentifier(github);
-    console.log(`Scanning: ${owner}${repo ? '/' + repo : ' (organization)'}\n`);
+    let githubOrgs: string[] = [];
+    let protocolName = protocol;
+    let protocolData: any = null;
+    
+    // Try to look up protocol in DefiLlama first (unless --github-only)
+    if (!options.githubOnly) {
+      console.log(`🔍 Looking up "${protocol}" on DefiLlama...`);
+      protocolData = await fetchProtocol(protocol);
+      
+      if (protocolData) {
+        protocolName = protocolData.name;
+        
+        if (protocolData.github && protocolData.github.length > 0) {
+          githubOrgs = protocolData.github;
+          console.log(`   Found: ${protocolData.name}`);
+          console.log(`   GitHub: ${githubOrgs.join(', ')}`);
+          if (protocolData.twitter) console.log(`   Twitter: @${protocolData.twitter}`);
+          if (protocolData.tvl && !isNaN(protocolData.tvl)) {
+            const tvlDisplay = protocolData.tvl >= 1e9 
+              ? `$${(protocolData.tvl / 1e9).toFixed(2)}B`
+              : `$${(protocolData.tvl / 1e6).toFixed(2)}M`;
+            console.log(`   TVL: ${tvlDisplay}`);
+          }
+          console.log('');
+        } else {
+          console.log(`   ⚠️  Protocol "${protocolData.name}" has no GitHub link on DefiLlama`);
+          console.log(`   Cannot perform trust analysis without GitHub.\n`);
+          process.exit(1);
+        }
+      } else {
+        // Not found in DefiLlama, try as GitHub org
+        console.log(`   Not found on DefiLlama, treating as GitHub org...\n`);
+        githubOrgs = [protocol];
+      }
+    } else {
+      githubOrgs = [protocol];
+    }
+    
+    const { owner, repo } = parseGitHubIdentifier(githubOrgs[0]);
+    console.log(`📊 Scanning GitHub: ${githubOrgs.join(', ')}\n`);
     
     const startTime = Date.now();
     
     try {
-      // Fetch GitHub metrics
+      // Fetch GitHub metrics for first org (TODO: merge multiple orgs)
       console.log('📊 Fetching GitHub metrics...');
-      const githubMetrics = await fetchGitHubMetrics(github, { token });
+      const githubMetrics = await fetchGitHubMetrics(githubOrgs[0], { token });
       
       console.log(`   Found ${githubMetrics.repos.length} repositories`);
       console.log(`   Total stars: ${githubMetrics.aggregated.totalStars}`);
@@ -62,9 +102,9 @@ program
       // Build report
       const report: LlamaScanReport = {
         protocol: {
-          id: owner,
-          name: owner,
-          defillamaSlug: undefined,
+          id: protocolData?.id || githubOrgs[0],
+          name: protocolName,
+          defillamaSlug: protocolData ? protocol : undefined,
         },
         github: githubMetrics,
         trustScore,

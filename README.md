@@ -6,6 +6,8 @@ LlamaScan answers the critical question: **"Is this protocol safe to use?"**
 
 Built as a contribution to [DefiLlama](https://defillama.com).
 
+> ⚠️ **Note:** This tool currently works for protocols that have a **GitHub link** on DefiLlama. Protocols without public GitHub repositories cannot be analyzed for code quality and activity metrics.
+
 ## 🎯 What It Does
 
 LlamaScan performs deep security analysis across 5 layers:
@@ -57,15 +59,26 @@ LlamaScan performs deep security analysis across 5 layers:
 cd llamascan
 npm install
 
-# Scan a GitHub org
+# Scan a protocol (looks up GitHub from DefiLlama)
 npm run dev -- scan aave
 
 # Scan with JSON output
 npm run dev -- scan uniswap --json
 
+# Scan a GitHub org directly (skip DefiLlama lookup)
+npm run dev -- scan aave --github-only
+
 # Check API rate limit
 npm run dev -- rate-limit
 ```
+
+### How It Works
+
+1. You provide a protocol name (e.g., `aave`)
+2. LlamaScan looks up the protocol on DefiLlama API
+3. Gets the GitHub org(s) linked to that protocol
+4. Analyzes GitHub activity, contributors, maturity
+5. Calculates trust score
 
 ## 📊 Example Output
 
