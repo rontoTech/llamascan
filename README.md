@@ -15,8 +15,8 @@ LlamaScan performs deep security analysis across 5 layers:
 | Layer | Analysis | Status |
 |-------|----------|--------|
 | **1. Source Code** | GitHub activity, code quality, contributors | ✅ Done |
-| **2. Verification** | Contract verified on Etherscan/Sourcify | 🔨 In Progress |
-| **3. Privileges** | Admin powers, proxy detection, ownership | 🔨 In Progress |
+| **2. Verification** | Contract verified on Etherscan/Sourcify | ✅ Done |
+| **3. Privileges** | Admin powers, proxy detection, ownership | ✅ Done |
 | **4. AI Audit** | Automated vulnerability detection | 📋 Planned |
 | **5. On-chain** | Historical behavior, suspicious patterns | 📋 Planned |
 
@@ -58,6 +58,7 @@ LlamaScan performs deep security analysis across 5 layers:
 ```bash
 cd llamascan
 npm install
+cp .env.example .env  # Then add your API keys (see below)
 
 # Scan a protocol (GitHub + optional contract analysis)
 npm run dev -- scan aave
@@ -78,6 +79,35 @@ npm run dev -- scan aave --github-only
 npm run dev -- rate-limit
 ```
 
+## 🔑 API Keys Setup
+
+### Etherscan API Key (Recommended)
+
+The Etherscan API key significantly improves contract verification coverage (~90% vs ~30% with Sourcify alone).
+
+1. Go to [etherscan.io/apis](https://etherscan.io/apis)
+2. Create a free account
+3. Generate an API key (free tier: 5 calls/sec, 100k calls/day)
+4. Add to your `.env` file:
+
+```bash
+ETHERSCAN_API_KEY=your_api_key_here
+```
+
+**Without API key:** Falls back to Sourcify (free, but lower coverage)
+
+### GitHub Token (Optional but Recommended)
+
+Increases rate limit from 60 to 5000 requests/hour:
+
+1. Go to [github.com/settings/tokens](https://github.com/settings/tokens)
+2. Generate a classic token with `public_repo` scope
+3. Add to `.env`:
+
+```bash
+GITHUB_TOKEN=ghp_your_token_here
+```
+
 ### How It Works
 
 1. You provide a protocol name (e.g., `aave`)
@@ -87,35 +117,53 @@ npm run dev -- rate-limit
 5. (Optional) Analyzes smart contracts for privileges
 6. Calculates trust score
 
-### Contract Verification
-
-LlamaScan uses **Sourcify** (free, no API key) for contract verification. For additional coverage, set `ETHERSCAN_API_KEY` in your `.env` file.
-
 ## 📊 Example Output
 
+### Protocol Scan
 ```
-🦙 LlamaScan v0.1.0
+🦙 LlamaScan v0.3.0
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Scanning: aave (organization)
+🔍 Looking up "uniswap" on DefiLlama...
+   Found: Uniswap
+   GitHub: Uniswap
+   Twitter: @Uniswap
 
 📊 Fetching GitHub metrics...
-   Found 96 repositories
-   Total stars: 6,739
-   Contributors: 5
+   Found 163 repositories
+   Total stars: 40,200
+   Contributors: 10
 
-🔍 Calculating trust score...
+🔐 Analyzing 1 contract(s) on ethereum...
+   0x1f9840a8...4201F984
+   ├─ Verified: ✅ Yes (Sourcify)
+   ├─ Name: Uni
+   ├─ Proxy: ✅ No
+   ├─ Dangerous functions: 2
+   └─ Privilege Score: 85/100
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Trust Score: 94/100 (Grade: A)
-Confidence: high
-
-Breakdown:
-  Activity:     90/100
-  Maturity:     100/100
-  Community:    90/100
-  Transparency: 95/100
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+### Contract Verification
+```
+npm run dev -- verify 0xdAC17F958D2ee523a2206206994597C13D831ec7
+
+📋 Fetching verification status...
+   Verified: ✅ Yes
+   Name: TetherToken
+
+⚠️  Dangerous Functions Found: 3
+   🔴 CRITICAL (2):
+      - pause(): Admin can freeze funds
+      - unpause(): Admin can freeze funds
+   🟡 MEDIUM (1):
+      - transferOwnership()
+
+Privilege Score: 65/100
+Risk Assessment: 🟡 MEDIUM RISK
 ```
 
 ## 🏗️ Architecture
@@ -213,18 +261,18 @@ OPENAI_API_KEY=xxx
 - [x] CLI tool
 - [x] Type definitions for all layers
 
-### Phase 2: Contract Verification 🔨
+### Phase 2: Contract Verification ✅
 - [x] Etherscan API integration
-- [ ] Sourcify integration
+- [x] Sourcify integration (free fallback)
 - [ ] Bytecode matching
-- [ ] Multi-chain support
+- [x] Multi-chain support (9 chains)
 
-### Phase 3: Privilege Analysis 🔨
-- [x] Dangerous function database
-- [x] Proxy pattern detection
+### Phase 3: Privilege Analysis ✅
+- [x] Dangerous function database (40+ patterns)
+- [x] Proxy pattern detection (EIP-1967, Diamond, Beacon, Minimal)
+- [x] Privilege score calculation
 - [ ] Owner type detection (EOA/Multisig/DAO)
 - [ ] Timelock detection
-- [ ] On-chain contract analysis
 
 ### Phase 4: AI Analysis 📋
 - [ ] Static vulnerability patterns
